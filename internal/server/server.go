@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -717,13 +718,18 @@ func (s *Server) handleCredentialSave(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		// Hex is the 16-byte credential as 32 hex characters.
 		Hex string `json:"hex"`
+		// Base64 is the same 16 raw bytes, base64-encoded: what the UI sends
+		// when you pick a .bin file.
+		Base64 string `json:"base64"`
+		// File is a .bin path on the server, resolved under the data directory.
+		File string `json:"file"`
 	}
 	if err := decodeJSON(r, &req, 1<<20); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err)
 		return
 	}
 
-	cred, err := parseHexCredential(req.Hex)
+	cred, err := credentialFromRequest(s.opts.Layout.Root, req.Hex, req.Base64, req.File)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err)
 		return
@@ -755,6 +761,44 @@ func (s *Server) handleCredentialDelete(w http.ResponseWriter, r *http.Request) 
 	}
 
 	writeJSON(w, http.StatusOK, s.opts.Session.CredentialStatus())
+}
+
+// credentialFromRequest accepts the credential as hex, base64 (a picked .bin
+// file) or a file path under the data directory, and returns its 16 bytes.
+func credentialFromRequest(root, hexStr, b64, file string) ([]byte, error) {
+	switch {
+	case strings.TrimSpace(hexStr) != "":
+		return parseHexCredential(hexStr)
+	case strings.TrimSpace(b64) != "":
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
+		if err != nil {
+			return nil, fmt.Errorf("credential base64: %w", err)
+		}
+
+		return validateCredentialSize(raw)
+	case strings.TrimSpace(file) != "":
+		clean := filepath.Clean(file)
+		if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+			return nil, errors.New("credential file must be inside the data directory")
+		}
+
+		data, err := os.ReadFile(filepath.Join(root, clean))
+		if err != nil {
+			return nil, fmt.Errorf("read credential file: %w", err)
+		}
+
+		return validateCredentialSize(data)
+	default:
+		return nil, errors.New("hex, base64 or file is required")
+	}
+}
+
+func validateCredentialSize(raw []byte) ([]byte, error) {
+	if len(raw) != 16 {
+		return nil, fmt.Errorf("credential must be exactly 16 bytes, got %d", len(raw))
+	}
+
+	return raw, nil
 }
 
 // parseHexCredential decodes 32 hex characters into a 16-byte credential.
