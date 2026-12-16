@@ -1,0 +1,15 @@
+*.ipa
+*.exe
+.idea
+.fleet
+.vscode
+.claude
+dist/
+.grepai/
+.DS_Store
+ipatool-sessions/
+
+# Vendored reference clones (untracked research sources)
+fairplay-decrypt/
+ipatool/
+.serena/
