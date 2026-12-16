@@ -88,11 +88,14 @@
     <div class="panel">
       <h2>FairPlay credentials</h2>
       <p class="muted">A 16-byte account credential is required to decrypt apps.
-      Paste it as 32 hex characters. Arcade is optional and only needed for Apple Arcade apps.</p>
+      Paste it as 32 hex characters or import a 16-byte <code>.bin</code> file. Arcade is optional and only needed for Apple Arcade apps.</p>
       <div id="credStatus" class="kv"></div>
       <form id="credForm" class="stack">
         <label>Credential (32 hex)
-          <input id="credHex" placeholder="00112233445566778899aabbccddeeff" minlength="32" maxlength="34" required>
+          <input id="credHex" placeholder="00112233445566778899aabbccddeeff" minlength="32" maxlength="34">
+        </label>
+        <label>…or a .bin file (16 bytes)
+          <input id="credFile" type="file" accept=".bin,application/octet-stream">
         </label>
         <div class="row">
           <select id="credKind">

@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -47,7 +49,7 @@ func TestHexAndNumericHelpers(t *testing.T) {
 }
 
 func TestReadCredential(t *testing.T) {
-	cred, err := readCredential("30313233343536373839616263646566")
+	cred, err := readCredential("", "30313233343536373839616263646566")
 	if err != nil {
 		t.Fatalf("hex credential: %v", err)
 	}
@@ -56,7 +58,45 @@ func TestReadCredential(t *testing.T) {
 		t.Fatalf("credential length = %d, want 16", len(cred))
 	}
 
-	if _, err := readCredential("/nonexistent/file"); err == nil {
+	if _, err := readCredential("", "/nonexistent/file"); err == nil {
 		t.Fatal("expected an error for a missing file")
+	}
+}
+
+func TestReadCredentialImportsBinFile(t *testing.T) {
+	root := t.TempDir()
+	want := []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+
+	if err := os.MkdirAll(filepath.Join(root, "credentials"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(root, "credentials", "123.bin"), want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// A relative name resolves under the data dir's credentials folder.
+	got, err := readCredential(root, "123.bin")
+	if err != nil {
+		t.Fatalf("import from data dir: %v", err)
+	}
+
+	if string(got) != string(want) {
+		t.Fatalf("credential = %x, want %x", got, want)
+	}
+
+	// An absolute path works as-is.
+	if got, err := readCredential(root, filepath.Join(root, "credentials", "123.bin")); err != nil || string(got) != string(want) {
+		t.Fatalf("import by absolute path: %x, %v", got, err)
+	}
+
+	// Wrong sizes are rejected with the file name.
+	short := filepath.Join(root, "short.bin")
+	if err := os.WriteFile(short, []byte{1, 2, 3}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := readCredential(root, short); err == nil || !strings.Contains(err.Error(), "16 bytes") {
+		t.Fatalf("short file error = %v, want a 16-byte complaint", err)
 	}
 }

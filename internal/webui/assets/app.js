@@ -540,15 +540,36 @@ async function refreshCredentialStatus() {
 $('#credForm').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const kind = $('#credKind').value;
+  const file = $('#credFile').files[0];
   try {
-    await api(`/api/credentials/${kind}`, { method: 'PUT', json: { hex: $('#credHex').value.trim() } });
+    let body;
+    if (file) {
+      body = { base64: await fileToBase64(file) };
+    } else {
+      body = { hex: $('#credHex').value.trim() };
+    }
+    await api(`/api/credentials/${kind}`, { method: 'PUT', json: body });
     toast('Credential saved', 'ok');
     $('#credHex').value = '';
+    $('#credFile').value = '';
     refreshCredentialStatus();
   } catch (e) {
     toast(e.message, 'err');
   }
 });
+
+// fileToBase64 reads a picked file as base64, without the data: prefix.
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error || new Error('could not read file'));
+    reader.onload = () => {
+      const out = String(reader.result).split(',')[1] || '';
+      resolve(out);
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 $('#credDelete').addEventListener('click', async () => {
   const kind = $('#credKind').value;

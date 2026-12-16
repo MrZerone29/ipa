@@ -266,3 +266,49 @@ func TestLogUnknownJob(t *testing.T) {
 }
 
 var _ = os.Getenv
+
+func TestMirrorReceivesLogLines(t *testing.T) {
+	var (
+		mu  sync.Mutex
+		out strings.Builder
+	)
+
+	m, err := NewManager(t.TempDir(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	m.SetMirror(writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return out.Write(p)
+	}))
+
+	snap, err := m.Start(KindDecrypt, "mirror", func(ctx context.Context, run *Run) (string, error) {
+		run.Stage("working")
+		run.Logf("hello %s", "world")
+
+		return "done", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waitState(t, m, snap.ID, StateDone)
+
+	mu.Lock()
+	text := out.String()
+	mu.Unlock()
+
+	for _, want := range []string{"working", "hello world"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("mirror output %q missing %q", text, want)
+		}
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

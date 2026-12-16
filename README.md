@@ -52,7 +52,7 @@ ipa search <term>
 ipa download <bundle id | app id> [-version id]
 ipa decrypt <file.ipa> [-out out.ipa] [-all-slices] [-skip-appex]
 ipa verify <out.ipa> [-source file.ipa]
-ipa credential set [-arcade] [<32 hex> | -file cred.bin]
+ipa credential set [-kind standard|arcade] <32 hex | cred.bin | path/to/cred.bin>
 ipa credential status|delete [-arcade]
 ipa version
 ```
@@ -75,8 +75,11 @@ is set, requests need `X-IPA-Token` (or `?token=`).
 ## Decryption
 
 Decryption needs a 16-byte FairPlay credential for the Apple ID that bought the app.
-Paste it in Settings as 32 hex characters (or `ipa credential set`). The Arcade
-credential is optional and only needed for Apple Arcade apps.
+Paste it in Settings as 32 hex characters, pick a 16-byte `.bin` file there, or
+run `ipa credential set cred.bin`. Relative `.bin` names are looked up in the
+current directory, then under `data/` and `data/credentials/`, so a file dropped
+next to the executable imports by name. The Arcade credential is optional and
+only needed for Apple Arcade apps.
 
 The decryptor finds every encrypted Mach-O in the IPA, decrypts each one page by page
 with AES, zeroes the encryption info, and rewrites the IPA. `ipa verify` compares the

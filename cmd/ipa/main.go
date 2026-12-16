@@ -46,6 +46,10 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	// -debug can be given anywhere on the line; it turns on the engine's
+	// verbose diagnostics on stderr.
+	args = stripDebugFlag(args)
+
 	cmd := ""
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		cmd, args = args[0], args[1:]
@@ -97,6 +101,10 @@ usage:
 All state (config, cookies, credentials, downloads, decrypted IPAs) lives in
 the "data" directory next to the executable, or in $IPA_DATA_DIR if set.
 
+Add -debug anywhere on the line (e.g. "ipa -debug download 123") for verbose
+engine diagnostics on stderr. Job logs are always mirrored to the console as
+they happen.
+
 serve flags:
   -addr 127.0.0.1:8080   listen address (use 0.0.0.0:8080 for LAN / phone access)
   -token string         require this token for API calls (auto-generated for non-local bindings)
@@ -140,6 +148,9 @@ func openApp(stderr io.Writer) (*app, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// The console shows the same job log the web UI does, in real time.
+	mgr.SetMirror(stderr)
 
 	return &app{
 		layout:  layout,
@@ -289,4 +300,21 @@ func displayAddr(addr string) string {
 	}
 
 	return net.JoinHostPort(host, port)
+}
+
+// stripDebugFlag removes -debug / --debug from args and turns on the engine's
+// verbose diagnostics (IPADECRYPT_DEBUG) for the rest of the process.
+func stripDebugFlag(args []string) []string {
+	out := args[:0]
+
+	for _, arg := range args {
+		switch arg {
+		case "-debug", "--debug":
+			os.Setenv("IPADECRYPT_DEBUG", "1")
+		default:
+			out = append(out, arg)
+		}
+	}
+
+	return out
 }

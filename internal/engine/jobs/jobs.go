@@ -90,6 +90,7 @@ type Manager struct {
 	nextID     int
 	closed     bool
 	onFinished func(Snapshot)
+	mirror     io.Writer
 }
 
 // NewManager creates a manager that stores job logs under dir.
@@ -365,6 +366,24 @@ func (m *Manager) Close() {
 	}
 }
 
+// SetMirror makes every job log line also go to w as it is written, so the
+// console shows the same log the web UI does, in real time. A nil w turns it
+// off.
+func (m *Manager) SetMirror(w io.Writer) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.mirror = w
+}
+
+// mirrorWriter returns the live output writer under the manager lock.
+func (m *Manager) mirrorWriter() io.Writer {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.mirror
+}
+
 // SetOnFinished registers a callback invoked when a job reaches a final
 // state. It runs on the job goroutine with no locks held.
 func (m *Manager) SetOnFinished(fn func(Snapshot)) {
@@ -421,10 +440,17 @@ func (r *Run) Context() context.Context {
 // Stage records the current step.
 func (r *Run) Stage(stage string) {
 	r.manager.mu.Lock()
-	defer r.manager.mu.Unlock()
 
 	if job, ok := r.manager.jobs[r.id]; ok {
 		job.Stage = stage
+	}
+
+	mirror := r.manager.mirror
+	r.manager.mu.Unlock()
+
+	// Never log while holding the manager lock: Logf takes it again.
+	if mirror != nil {
+		fmt.Fprintf(mirror, "[%s] %s\n", r.id, stage)
 	}
 }
 
@@ -439,7 +465,8 @@ func (r *Run) Progress(cur, total int64) {
 	}
 }
 
-// Logf appends a line to the job log, also mirrored to stderr when verbose.
+// Logf appends a line to the job log, also mirroring it to the manager's
+// live output (the console) when one is set.
 func (r *Run) Logf(format string, args ...any) {
 	r.logMu.Lock()
 	defer r.logMu.Unlock()
@@ -454,6 +481,10 @@ func (r *Run) Logf(format string, args ...any) {
 	}
 
 	fmt.Fprintf(r.log, format+"\n", args...)
+
+	if mirror := r.manager.mirrorWriter(); mirror != nil {
+		fmt.Fprintf(mirror, "[%s] "+format+"\n", append([]any{r.id}, args...)...)
+	}
 }
 
 // Writer returns an io.Writer that appends to the job log.

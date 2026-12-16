@@ -164,6 +164,18 @@ func TestCredentialLifecycle(t *testing.T) {
 		t.Errorf("bad hex: status = %d, want 400", rec.Code)
 	}
 
+	if rec := do(t, srv, "PUT", "/api/credentials/standard", map[string]string{"base64": "MDEyMzQ1Njc4OWFiY2RlZg=="}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("base64 credential: %d %s", rec.Code, rec.Body)
+	}
+
+	if rec := do(t, srv, "PUT", "/api/credentials/standard", map[string]string{"base64": "c2hvcnQ="}, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("short base64 credential = %d, want 400", rec.Code)
+	}
+
+	if rec := do(t, srv, "PUT", "/api/credentials/standard", map[string]string{"file": "../../etc/passwd"}, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("escaping credential file = %d, want 400", rec.Code)
+	}
+
 	if rec := do(t, srv, "PUT", "/api/credentials/weird", map[string]string{"hex": hexCred}, nil); rec.Code != http.StatusBadRequest {
 		t.Errorf("bad kind: status = %d, want 400", rec.Code)
 	}

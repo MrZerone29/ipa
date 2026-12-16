@@ -5,12 +5,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -384,20 +384,25 @@ func credentialCmd(args []string, stdout, stderr io.Writer) int {
 
 		return exitOK
 	case "set":
-		if len(args) != 1 {
-			fmt.Fprintln(stderr, "ipa: credential set <32 hex characters | path to 16-byte file>")
+		kind := session.CredentialStandard
+		if len(args) >= 2 && (args[0] == "-kind" || args[0] == "--kind") {
+			kind = session.CredentialKind(args[1])
+			args = args[2:]
+		}
+
+		if len(args) != 1 || (kind != session.CredentialStandard && kind != session.CredentialArcade) {
+			fmt.Fprintln(stderr, "ipa: credential set [-kind standard|arcade] <32 hex characters | path to 16-byte file>")
 
 			return exitUsage
 		}
 
-		cred, err := readCredential(args[0])
+		cred, err := readCredential(a.layout.Root, args[0])
 		if err != nil {
 			fmt.Fprintf(stderr, "ipa: %v\n", err)
 
 			return exitFail
 		}
 
-		kind := session.CredentialStandard
 		if err := a.session.SaveCredential(kind, cred); err != nil {
 			fmt.Fprintf(stderr, "ipa: %v\n", err)
 
@@ -430,23 +435,39 @@ func credentialCmd(args []string, stdout, stderr io.Writer) int {
 }
 
 // readCredential parses either 32 hex characters or a 16-byte binary file.
-func readCredential(arg string) ([]byte, error) {
+// Relative file paths are looked up in the current directory first, then
+// under the data directory, so a .bin dropped into data/ or data/credentials/
+// can be imported by name.
+func readCredential(root, arg string) ([]byte, error) {
 	raw := strings.TrimPrefix(strings.TrimPrefix(arg, "0x"), "0X")
 
 	if len(raw) == 32 && isHex(raw) {
 		return hex.DecodeString(raw)
 	}
 
-	data, err := os.ReadFile(arg)
-	if err != nil {
-		return nil, fmt.Errorf("not a hex credential and not a readable file: %w", err)
+	candidates := []string{arg}
+	if !filepath.IsAbs(arg) && root != "" {
+		candidates = append(candidates, filepath.Join(root, arg), filepath.Join(root, "credentials", arg))
 	}
 
-	if len(data) != 16 {
-		return nil, errors.New("credential file must contain exactly 16 bytes")
+	var lastErr error
+
+	for _, path := range candidates {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			lastErr = err
+
+			continue
+		}
+
+		if len(data) != 16 {
+			return nil, fmt.Errorf("credential file %s must contain exactly 16 bytes, got %d", path, len(data))
+		}
+
+		return data, nil
 	}
 
-	return data, nil
+	return nil, fmt.Errorf("not a hex credential and not a readable file: %w", lastErr)
 }
 
 func isHex(s string) bool {
