@@ -80,6 +80,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/search", s.handleSearch)
 	m.HandleFunc("GET /api/owned", s.handleOwned)
 	m.HandleFunc("GET /api/apps/{appRef}/versions", s.handleVersions)
+	m.HandleFunc("GET /api/apps/{appRef}/versions/{externalId}", s.handleVersionMetadata)
 
 	// Store operations.
 	m.HandleFunc("POST /api/purchase", s.handlePurchase)
@@ -186,6 +187,8 @@ func statusFor(err error) (int, string) {
 		return http.StatusUnauthorized, "not_logged_in"
 	case errors.Is(err, session.ErrPasswordTokenExpired):
 		return http.StatusUnauthorized, "token_expired"
+	case errors.Is(err, session.ErrAuthCodeRequired):
+		return http.StatusUnauthorized, "auth_code_required"
 	case errors.Is(err, session.ErrLicenseRequired):
 		return http.StatusConflict, "license_required"
 	case errors.Is(err, os.ErrNotExist):
@@ -384,6 +387,23 @@ func (s *Server) handleVersions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleVersionMetadata(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		writeError(w, http.StatusUnauthorized, "unauthorized", errors.New("invalid or missing token"))
+		return
+	}
+
+	bundleID, appID := splitAppRef(r.PathValue("appRef"))
+
+	info, err := s.opts.Session.VersionMetadata(bundleID, appID, r.PathValue("externalId"))
+	if err != nil {
+		s.writeEngineError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, info)
 }
 
 // ---- store operations -----------------------------------------------------

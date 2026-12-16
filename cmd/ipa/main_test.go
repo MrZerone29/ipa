@@ -36,6 +36,17 @@ func TestUsageAndVersion(t *testing.T) {
 	if code := run([]string{"bogus-command"}, &out, &errOut); code != exitUsage {
 		t.Fatalf("unknown command: exit %d, want %d", code, exitUsage)
 	}
+
+	out.Reset()
+	errOut.Reset()
+
+	if code := run([]string{"versions"}, &out, &errOut); code != exitUsage {
+		t.Fatalf("versions without an app: exit %d, want %d", code, exitUsage)
+	}
+
+	if !strings.Contains(errOut.String(), "needs an app") {
+		t.Errorf("versions usage error = %q", errOut.String())
+	}
 }
 
 func TestHexAndNumericHelpers(t *testing.T) {

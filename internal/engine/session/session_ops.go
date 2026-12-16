@@ -1,7 +1,11 @@
 package session
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"sync"
 	"time"
 
 	decstore "github.com/MrZerone29/ipa/engine/ipadecrypt/app/appstore"
@@ -20,6 +24,10 @@ var ErrPasswordTokenExpired = decstore.ErrPasswordTokenExpired
 // ErrLicenseRequired is returned when the account does not own the app yet.
 // The caller should acquire a license (Purchase) and retry.
 var ErrLicenseRequired = decstore.ErrLicenseRequired
+
+// ErrAuthCodeRequired is returned when Apple wants a fresh two-factor code,
+// typically after the stored session expired mid-operation.
+var ErrAuthCodeRequired = errors.New("two-factor code required")
 
 // AppInfo is one App Store catalog entry, normalized across both engines.
 type AppInfo struct {
@@ -47,6 +55,10 @@ type ListVersionsResult struct {
 	Latest     string        `json:"latest,omitempty"`
 	Versions   []VersionInfo `json:"versions"`
 	VersionIDs []string      `json:"versionIds"`
+
+	// Partial reports that only the newest versions carry metadata; fetch the
+	// rest through the per-version endpoint.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // DownloadTicket is a prepared App Store download. It hides the engine's
@@ -166,6 +178,8 @@ func (s *Session) ListVersions(bundleID, appID string) (ListVersionsResult, erro
 		return ListVersionsResult{}, err
 	}
 
+	s.loadVersionCache(app.BundleID)
+
 	out, err := s.store.ListVersions(acc, app)
 	if err != nil {
 		return ListVersionsResult{}, err
@@ -178,29 +192,170 @@ func (s *Session) ListVersions(bundleID, appID string) (ListVersionsResult, erro
 		Latest:   out.LatestExternalVersionID,
 	}
 
-	// Apple returns the IDs oldest -> newest; the UI wants newest first.
-	ids := out.ExternalVersionIDs
-	res.VersionIDs = make([]string, 0, len(ids))
+	// Apple returns the IDs oldest -> newest and can repeat one; the UI wants
+	// each version once, newest first.
+	seen := make(map[string]bool, len(out.ExternalVersionIDs))
+	res.VersionIDs = make([]string, 0, len(out.ExternalVersionIDs))
 
-	for i := len(ids) - 1; i >= 0; i-- {
-		res.VersionIDs = append(res.VersionIDs, ids[i])
-	}
-
-	for _, id := range res.VersionIDs {
-		meta, err := s.store.GetVersionMetadata(acc, app, id)
-		if err != nil {
-			res.Versions = append(res.Versions, VersionInfo{ExternalID: id})
+	for i := len(out.ExternalVersionIDs) - 1; i >= 0; i-- {
+		id := out.ExternalVersionIDs[i]
+		if seen[id] {
 			continue
 		}
 
-		res.Versions = append(res.Versions, VersionInfo{
-			ExternalID:     id,
-			DisplayVersion: meta.DisplayVersion,
-			ReleaseDate:    meta.ReleaseDate,
-		})
+		seen[id] = true
+		res.VersionIDs = append(res.VersionIDs, id)
 	}
 
+	// Each metadata lookup costs two attested Store round trips, so only the
+	// newest versions are resolved eagerly; the rest load on demand through
+	// VersionMetadata, which caches to disk. Hammering Apple with one request
+	// per historical version risks rate limits or an account flag.
+	const eagerMetadata = 3
+
+	n := min(eagerMetadata, len(res.VersionIDs))
+	res.Versions = make([]VersionInfo, n)
+	res.Partial = n < len(res.VersionIDs)
+
+	var wg sync.WaitGroup
+
+	for i := range n {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+			res.Versions[i] = s.versionInfoLocked(acc, app, res.VersionIDs[i])
+		}()
+	}
+
+	wg.Wait()
+
 	return res, nil
+}
+
+// VersionMetadata resolves one version's display version and release date,
+// reusing the on-disk cache when possible.
+func (s *Session) VersionMetadata(bundleID, appID, externalID string) (VersionInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	acc, err := s.requireAccountLocked()
+	if err != nil {
+		return VersionInfo{}, err
+	}
+
+	app, err := s.lookupLocked(acc, bundleID, appID)
+	if err != nil {
+		return VersionInfo{}, err
+	}
+
+	info := s.versionInfoLocked(acc, app, externalID)
+	if info.DisplayVersion == "" && info.ReleaseDate.IsZero() {
+		return info, errors.New("version metadata unavailable")
+	}
+
+	return info, nil
+}
+
+// versionInfoLocked reads one version's metadata from the disk cache or asks
+// the Store. Callers hold s.mu; the cache map itself is guarded by cacheMu.
+func (s *Session) versionInfoLocked(acc *decstore.Account, app decstore.App, externalID string) VersionInfo {
+	if cached, ok := s.cachedVersion(app.BundleID, externalID); ok {
+		return cached
+	}
+
+	meta, err := s.store.GetVersionMetadata(acc, app, externalID)
+	if err != nil {
+		return VersionInfo{ExternalID: externalID}
+	}
+
+	info := VersionInfo{
+		ExternalID:     externalID,
+		DisplayVersion: meta.DisplayVersion,
+		ReleaseDate:    meta.ReleaseDate,
+	}
+	s.storeVersion(app.BundleID, info)
+
+	return info
+}
+
+func (s *Session) cachedVersion(bundleID, externalID string) (VersionInfo, bool) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+
+	info, ok := s.versionCache[bundleID][externalID]
+
+	return info, ok
+}
+
+// storeVersion caches one lookup in memory and on disk so later runs (and
+// the per-version endpoint) do not hit Apple again.
+func (s *Session) storeVersion(bundleID string, info VersionInfo) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+
+	if s.versionCache == nil {
+		s.versionCache = make(map[string]map[string]VersionInfo)
+	}
+
+	if s.versionCache[bundleID] == nil {
+		s.versionCache[bundleID] = make(map[string]VersionInfo)
+	}
+
+	if _, exists := s.versionCache[bundleID][info.ExternalID]; exists {
+		return
+	}
+
+	s.versionCache[bundleID][info.ExternalID] = info
+
+	path, err := s.paths.VersionsCacheFile(bundleID)
+	if err != nil {
+		return
+	}
+
+	data, err := json.MarshalIndent(s.versionCache[bundleID], "", "  ")
+	if err != nil {
+		return
+	}
+
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	_ = os.WriteFile(path, data, 0o644)
+}
+
+// loadVersionCache warms the in-memory cache from disk. Failures are not
+// fatal: an unreadable cache just means slower lookups.
+func (s *Session) loadVersionCache(bundleID string) {
+	path, err := s.paths.VersionsCacheFile(bundleID)
+	if err != nil {
+		return
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+
+	var entries map[string]VersionInfo
+	if json.Unmarshal(data, &entries) != nil {
+		return
+	}
+
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+
+	if s.versionCache == nil {
+		s.versionCache = make(map[string]map[string]VersionInfo)
+	}
+
+	if s.versionCache[bundleID] == nil {
+		s.versionCache[bundleID] = make(map[string]VersionInfo)
+	}
+
+	for id, info := range entries {
+		if _, exists := s.versionCache[bundleID][id]; !exists {
+			s.versionCache[bundleID][id] = info
+		}
+	}
 }
 
 // Purchase acquires a (free) license for the app. An existing license is not

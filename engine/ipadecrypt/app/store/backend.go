@@ -291,8 +291,14 @@ func (b *Backend) CloseIdleConnections() {
 // Login keeps its existing fresh-connection policy, including framework redirects.
 func (b *Backend) requestTransport(input emulator.Request) func(*http.Request) (*http.Response, error) {
 	timeout := input.Timeout
-	if timeout == 0 && input.Operation == "api" {
-		timeout = 30 * time.Second
+	if timeout == 0 {
+		// CDN transfers ("transfer") are exempt: a large IPA can legitimately
+		// take longer than any fixed cap. Every other Store call must not
+		// block forever on a silent Apple endpoint.
+		switch input.Operation {
+		case "api", "request", "purchase":
+			timeout = 30 * time.Second
+		}
 	}
 
 	transport := b.transport

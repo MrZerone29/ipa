@@ -77,6 +77,12 @@ async function api(path, opts = {}) {
     const err = new Error((body && body.error) || res.statusText);
     err.code = body && body.code;
     err.status = res.status;
+
+    if (err.code === 'auth_code_required' || err.code === 'token_expired') {
+      openLogin();
+      $('#loginMsg').textContent = 'Session expired: sign in again with a fresh 2FA code.';
+    }
+
     throw err;
   }
   return body;
@@ -287,17 +293,40 @@ async function loadVersions(r) {
     const res = await api(`/api/apps/${encodeURIComponent(ref)}/versions`);
     box.innerHTML = '';
 
-    for (const v of res.versions || []) {
-      box.append(el('div', { class: 'version-row' },
+    const known = new Map((res.versions || []).map((v) => [v.externalId, v]));
+
+    for (const id of res.versionIds || []) {
+      const v = known.get(id) || { externalId: id };
+      const label = el('div', { class: 'v', text: v.displayVersion || id });
+      const date = el('span', { class: 'date', text: v.releaseDate ? fmtDate(v.releaseDate) : '' });
+
+      const row = el('div', { class: 'version-row' },
         el('div', {},
-          el('div', { class: 'v', text: v.displayVersion || v.externalId }),
-          el('div', { class: 'id', text: `externalId ${v.externalId}` }),
+          label,
+          el('div', { class: 'id', text: `externalId ${id}` }),
         ),
         el('div', { class: 'row' },
-          v.releaseDate ? el('span', { class: 'date', text: fmtDate(v.releaseDate) }) : null,
-          el('button', { class: 'btn ghost', onclick: () => download(r, false, v.externalId) }, 'Download'),
+          date,
+          v.displayVersion ? null : el('button', {
+            class: 'btn ghost',
+            onclick: async (e) => {
+              e.target.disabled = true;
+              try {
+                const meta = await api(`/api/apps/${encodeURIComponent(ref)}/versions/${encodeURIComponent(id)}`);
+                label.textContent = meta.displayVersion || id;
+                if (meta.releaseDate) date.textContent = fmtDate(meta.releaseDate);
+                e.target.remove();
+              } catch (err) {
+                e.target.disabled = false;
+                toast(err.message, 'err');
+              }
+            },
+          }, 'Load info'),
+          el('button', { class: 'btn ghost', onclick: () => download(r, false, id) }, 'Download'),
         ),
-      ));
+      );
+
+      box.append(row);
     }
 
     if (!box.children.length) box.append(el('div', { class: 'muted', text: 'No versions listed.' }));

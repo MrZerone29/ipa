@@ -35,8 +35,9 @@ or use the platform script:
 Run the web UI:
 
 ```sh
-./ipa serve            # opens http://127.0.0.1:18080/
-./ipa serve -addr 0.0.0.0:9000 -no-open   # share it on your LAN
+./ipa serve                            # http://127.0.0.1:8080 (no browser is opened)
+./ipa serve -open                      # also open it in your browser
+./ipa serve -addr 0.0.0.0:9000          # share it on your LAN (token is generated)
 ```
 
 The first run creates `data/` next to the executable. Put the tool in any folder you like
@@ -45,10 +46,11 @@ The first run creates `data/` next to the executable. Put the tool in any folder
 ## CLI
 
 ```
-ipa serve [-addr host:port] [-token secret] [-no-open]
+ipa serve [-addr host:port] [-token secret] [-open]
 ipa login [-email you@example.com] [-password ...] [-code 2FA]
 ipa logout
 ipa search <term>
+ipa versions <bundle id | app id> [-all]
 ipa download <bundle id | app id> [-version id]
 ipa decrypt <file.ipa> [-out out.ipa] [-all-slices] [-skip-appex]
 ipa verify <out.ipa> [-source file.ipa]

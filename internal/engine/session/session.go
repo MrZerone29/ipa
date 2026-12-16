@@ -39,6 +39,11 @@ type Session struct {
 	tool   toolappstore.AppStore
 	stage  string
 	loaded bool
+
+	// cacheMu guards versionCache: per bundle ID, resolved version metadata
+	// mirrored to the versions cache file on disk.
+	cacheMu      sync.Mutex
+	versionCache map[string]map[string]VersionInfo
 }
 
 // Open prepares the session on top of a data layout. It creates the cookie

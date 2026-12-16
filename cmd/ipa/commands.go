@@ -87,7 +87,7 @@ func loginCmd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if in.Password == "" {
-		pw, err := readPassword(stdout, "Password: ")
+		pw, err := readPassword("Password: ")
 		if err != nil {
 			fmt.Fprintf(stderr, "ipa: read password: %v\n", err)
 
@@ -122,7 +122,7 @@ func loginCmd(args []string, stdout, stderr io.Writer) int {
 		}
 
 		if res.AuthCodeRequired {
-			fmt.Fprintln(stderr, "ipa: Apple still requires a two-factor code; try again with -auth-code")
+			fmt.Fprintln(stderr, "ipa: Apple sent a two-factor code; run again with -auth-code <code>")
 
 			return exitFail
 		}
@@ -211,6 +211,89 @@ func searchCmd(args []string, stdout, stderr io.Writer) int {
 }
 
 // ---- download -------------------------------------------------------------
+
+func versionsCmd(args []string, stdout, stderr io.Writer) int {
+	fl := flag.NewFlagSet("versions", flag.ContinueOnError)
+	fl.SetOutput(stderr)
+
+	all := fl.Bool("all", false, "resolve display names and dates for every version (slow)")
+
+	if err := fl.Parse(args); err != nil {
+		return exitUsage
+	}
+
+	ref := strings.Join(fl.Args(), " ")
+	if ref == "" {
+		fmt.Fprintln(stderr, "ipa: versions needs an app (bundle id or App Store id)")
+
+		return exitUsage
+	}
+
+	a, err := openApp(stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "ipa: %v\n", err)
+
+		return exitFail
+	}
+	defer a.close()
+
+	bundleID, appID := ref, ""
+	if isNumeric(ref) {
+		bundleID, appID = "", ref
+	}
+
+	res, err := a.session.ListVersions(bundleID, appID)
+	if err != nil {
+		fmt.Fprintf(stderr, "ipa: %v\n", err)
+
+		return exitFail
+	}
+
+	known := make(map[string]session.VersionInfo, len(res.Versions))
+	for _, v := range res.Versions {
+		known[v.ExternalID] = v
+	}
+
+	latestID := ""
+	if len(res.VersionIDs) > 0 {
+		latestID = res.VersionIDs[0]
+	}
+
+	fmt.Fprintf(stdout, "%s (%s): %d versions\n", res.Name, res.BundleID, len(res.VersionIDs))
+
+	for _, id := range res.VersionIDs {
+		info, ok := known[id]
+		if !ok && *all {
+			info, _ = a.session.VersionMetadata(res.BundleID, appID, id)
+			ok = info.DisplayVersion != ""
+		}
+
+		label := info.DisplayVersion
+		if !ok || label == "" {
+			label = "?"
+		}
+
+		marker := ""
+		if id == latestID {
+			marker = "  (latest)"
+		}
+
+		date := ""
+		if !info.ReleaseDate.IsZero() {
+			date = "  " + info.ReleaseDate.Format("2006-01-02")
+		}
+
+		fmt.Fprintf(stdout, "  %-12s %s%s%s\n", label, id, date, marker)
+	}
+
+	if res.Partial && !*all {
+		fmt.Fprintln(stdout, "Only the newest versions show a name; pass -all to resolve every one (one Store request each).")
+	}
+
+	fmt.Fprintln(stdout, "Download an older build with: ipa download <ref> -version <id>")
+
+	return exitOK
+}
 
 func downloadCmd(args []string, stdout, stderr io.Writer) int {
 	fl := flag.NewFlagSet("download", flag.ContinueOnError)
@@ -338,7 +421,7 @@ func decryptCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	defer a.close()
 
-	src, ok := a.layout.ResolveUserPath(fl.Arg(0))
+	src, ok := a.resolveIPAArg(fl.Arg(0))
 	if !ok {
 		fmt.Fprintf(stderr, "ipa: %s is outside the data directory %s\n", fl.Arg(0), a.layout.Root)
 

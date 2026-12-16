@@ -97,6 +97,10 @@ func (s *Session) Reauth() error {
 
 	acc, err := s.store.Login(s.cfg.Apple.Email, s.cfg.Apple.Password, "", nil)
 	if err != nil {
+		if errors.Is(err, decstore.ErrAuthCodeRequired) {
+			return fmt.Errorf("%w: Apple wants a two-factor code; sign in again with a fresh one", ErrAuthCodeRequired)
+		}
+
 		return fmt.Errorf("re-auth: %w", err)
 	}
 

@@ -64,6 +64,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return logoutCmd(args, stdout, stderr)
 	case "search":
 		return searchCmd(args, stdout, stderr)
+	case "versions":
+		return versionsCmd(args, stdout, stderr)
 	case "download":
 		return downloadCmd(args, stdout, stderr)
 	case "decrypt":
@@ -92,6 +94,7 @@ usage:
   ipa login              sign in to the App Store (2FA supported)
   ipa logout             sign out and revoke the session
   ipa search <term>      search the App Store
+  ipa versions <ref>     list every published version of an app
   ipa download <ref>     download an app (bundle id, App Store id or name)
   ipa decrypt <ipa>      decrypt a local IPA
   ipa credential set <32 hex | file>
@@ -108,8 +111,7 @@ they happen.
 serve flags:
   -addr 127.0.0.1:8080   listen address (use 0.0.0.0:8080 for LAN / phone access)
   -token string         require this token for API calls (auto-generated for non-local bindings)
-  -open                 open the UI in a browser (default for plain "ipa")
-  -no-open              never open a browser
+  -open                 open the UI in a browser (off by default)
 `)
 }
 
@@ -129,6 +131,30 @@ type app struct {
 	session *session.Session
 	service *decrypt.Service
 	jobs    *jobs.Manager
+}
+
+// resolveIPAArg maps an IPA argument to an absolute path inside the data
+// directory. A relative path is first read as data-root relative (the web
+// UI's convention, e.g. "downloads/app.ipa"); when that file does not exist
+// the same path is tried against the current directory, so shell paths like
+// "data/downloads/app.ipa" also work.
+func (a *app) resolveIPAArg(arg string) (string, bool) {
+	if filepath.IsAbs(arg) {
+		return a.layout.ResolveUserPath(arg)
+	}
+
+	if path, ok := a.layout.ResolveUserPath(arg); ok {
+		if _, err := os.Stat(path); err == nil {
+			return path, true
+		}
+	}
+
+	abs, err := filepath.Abs(arg)
+	if err != nil {
+		return "", false
+	}
+
+	return abs, a.layout.Inside(abs)
 }
 
 func openApp(stderr io.Writer) (*app, error) {
@@ -174,8 +200,7 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 
 	addr := fl.String("addr", "127.0.0.1:8080", "listen address")
 	token := fl.String("token", "", "API token (required for non-local bindings; generated if empty)")
-	openBrowser := fl.Bool("open", len(args) == 0, "open the UI in a browser")
-	noOpen := fl.Bool("no-open", false, "never open a browser")
+	openBrowser := fl.Bool("open", false, "open the UI in a browser")
 
 	if err := fl.Parse(args); err != nil {
 		return exitUsage
@@ -240,7 +265,7 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "ipa %s listening on %s\n", server.Version, url)
 	fmt.Fprintf(stdout, "data directory: %s\n", a.layout.Root)
 
-	if *openBrowser && !*noOpen {
+	if *openBrowser {
 		openURL(url)
 	}
 
