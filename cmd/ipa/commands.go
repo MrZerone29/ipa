@@ -1,0 +1,462 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/MrZerone29/ipa/internal/engine/decrypt"
+	"github.com/MrZerone29/ipa/internal/engine/session"
+)
+
+// randomToken returns 128 bits of randomness as hex.
+func randomToken() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+
+	return hex.EncodeToString(b[:]), nil
+}
+
+// openURL launches the default browser, best effort.
+func openURL(url string) {
+	var cmd *exec.Cmd
+
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+
+	if cmd.Start() == nil {
+		go func() { _ = cmd.Wait() }()
+	}
+}
+
+// ---- login / logout ------------------------------------------------------
+
+func loginCmd(args []string, stdout, stderr io.Writer) int {
+	fl := flag.NewFlagSet("login", flag.ContinueOnError)
+	fl.SetOutput(stderr)
+
+	email := fl.String("email", "", "Apple ID email")
+	password := fl.String("password", "", "Apple ID password (prefer stdin prompts)")
+	authCode := fl.String("auth-code", "", "two-factor code, if Apple asks for one")
+
+	if err := fl.Parse(args); err != nil {
+		return exitUsage
+	}
+
+	a, err := openApp(stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "ipa: %v\n", err)
+
+		return exitFail
+	}
+	defer a.close()
+
+	in := session.LoginInput{Email: *email, Password: *password, AuthCode: *authCode}
+
+	reader := bufio.NewReader(os.Stdin)
+
+	if in.Email == "" {
+		fmt.Fprint(stdout, "Apple ID: ")
+
+		line, err := reader.ReadString('\n')
+		if err != nil && line == "" {
+			fmt.Fprintf(stderr, "ipa: read email: %v\n", err)
+
+			return exitFail
+		}
+
+		in.Email = strings.TrimSpace(line)
+	}
+
+	if in.Password == "" {
+		pw, err := readPassword(stdout, "Password: ")
+		if err != nil {
+			fmt.Fprintf(stderr, "ipa: read password: %v\n", err)
+
+			return exitFail
+		}
+
+		in.Password = pw
+	}
+
+	res, err := a.session.Login(in, func(stage string) {
+		fmt.Fprintf(stdout, "  %s…\n", stage)
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "ipa: login failed: %v\n", err)
+
+		return exitFail
+	}
+
+	if res.AuthCodeRequired {
+		fmt.Fprint(stdout, "Two-factor code: ")
+
+		line, _ := reader.ReadString('\n')
+		in.AuthCode = strings.TrimSpace(line)
+
+		res, err = a.session.Login(in, func(stage string) {
+			fmt.Fprintf(stdout, "  %s…\n", stage)
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "ipa: login failed: %v\n", err)
+
+			return exitFail
+		}
+
+		if res.AuthCodeRequired {
+			fmt.Fprintln(stderr, "ipa: Apple still requires a two-factor code; try again with -auth-code")
+
+			return exitFail
+		}
+	}
+
+	fmt.Fprintf(stdout, "signed in as %s\n", res.Email)
+
+	return exitOK
+}
+
+func logoutCmd(args []string, stdout, stderr io.Writer) int {
+	a, err := openApp(stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "ipa: %v\n", err)
+
+		return exitFail
+	}
+	defer a.close()
+
+	if err := a.session.Logout(); err != nil {
+		fmt.Fprintf(stderr, "ipa: logout: %v\n", err)
+
+		return exitFail
+	}
+
+	fmt.Fprintln(stdout, "signed out")
+
+	return exitOK
+}
+
+// readPassword prompts on stdout and reads a line from stdin. The web UI is
+// the recommended way to sign in; the CLI never hides terminal echo here so it
+// stays dependency-free.
+func readPassword(prompt ...any) (string, error) {
+	fmt.Fprint(os.Stderr, prompt...)
+
+	reader := bufio.NewReader(os.Stdin)
+
+	line, err := reader.ReadString('\n')
+	if err != nil && line == "" {
+		return "", err
+	}
+
+	return strings.TrimRight(line, "\r\n"), nil
+}
+
+// ---- search ----------------------------------------------------------------
+
+func searchCmd(args []string, stdout, stderr io.Writer) int {
+	fl := flag.NewFlagSet("search", flag.ContinueOnError)
+	fl.SetOutput(stderr)
+
+	limit := fl.Int64("limit", 15, "maximum number of results")
+
+	if err := fl.Parse(args); err != nil {
+		return exitUsage
+	}
+
+	term := strings.Join(fl.Args(), " ")
+	if term == "" {
+		fmt.Fprintln(stderr, "ipa: search needs a term")
+
+		return exitUsage
+	}
+
+	a, err := openApp(stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "ipa: %v\n", err)
+
+		return exitFail
+	}
+	defer a.close()
+
+	apps, err := a.session.Search(term, *limit)
+	if err != nil {
+		fmt.Fprintf(stderr, "ipa: %v\n", err)
+
+		return exitFail
+	}
+
+	for _, app := range apps {
+		fmt.Fprintf(stdout, "%d\t%s\t%s\t%s\n", app.ID, app.BundleID, app.Name, app.Version)
+	}
+
+	return exitOK
+}
+
+// ---- download -------------------------------------------------------------
+
+func downloadCmd(args []string, stdout, stderr io.Writer) int {
+	fl := flag.NewFlagSet("download", flag.ContinueOnError)
+	fl.SetOutput(stderr)
+
+	version := fl.String("version", "", "external version ID")
+	decr := fl.Bool("decrypt", false, "decrypt after downloading")
+
+	if err := fl.Parse(args); err != nil {
+		return exitUsage
+	}
+
+	ref := strings.Join(fl.Args(), " ")
+	if ref == "" {
+		fmt.Fprintln(stderr, "ipa: download needs an app (bundle id or App Store id)")
+
+		return exitUsage
+	}
+
+	a, err := openApp(stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "ipa: %v\n", err)
+
+		return exitFail
+	}
+	defer a.close()
+
+	req := decrypt.DownloadRequest{BundleID: ref, VersionID: *version}
+	if isNumeric(ref) {
+		req = decrypt.DownloadRequest{AppID: ref, VersionID: *version}
+	}
+
+	progress := decrypt.Progress{
+		Stage: func(s string) { fmt.Fprintf(stdout, "  %s\n", s) },
+		Bytes: byteProgress(stdout),
+	}
+
+	if *decr {
+		res, err := a.service.DownloadAndDecrypt(context.Background(), req, decrypt.DecryptOptions{}, progress)
+		if err != nil {
+			fmt.Fprintf(stderr, "ipa: %v\n", err)
+
+			return exitFail
+		}
+
+		fmt.Fprintf(stdout, "downloaded: %s\ndecrypted: %s (verified: %v)\n", res.Download.Path, res.Decrypt.OutputPath, res.Decrypt.Verify.OK)
+
+		return exitOK
+	}
+
+	res, err := a.service.Download(context.Background(), req, progress)
+	if err != nil {
+		fmt.Fprintf(stderr, "ipa: %v\n", err)
+
+		return exitFail
+	}
+
+	fmt.Fprintf(stdout, "downloaded %s %s: %s (%d bytes)\n", res.BundleID, res.Version, res.Path, res.Size)
+
+	return exitOK
+}
+
+// byteProgress renders byte counts at most a few times per second.
+func byteProgress(stdout io.Writer) func(cur, total int64) {
+	var last time.Time
+
+	return func(cur, total int64) {
+		if time.Since(last) < 250*time.Millisecond && cur != total {
+			return
+		}
+
+		last = time.Now()
+
+		if total > 0 {
+			fmt.Fprintf(stdout, "\r  %d%% (%d/%d bytes)", cur*100/total, cur, total)
+		} else {
+			fmt.Fprintf(stdout, "\r  %d bytes", cur)
+		}
+
+		if cur == total {
+			fmt.Fprintln(stdout)
+		}
+	}
+}
+
+func isNumeric(s string) bool {
+	if s == "" {
+		return false
+	}
+
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+
+	return true
+}
+
+// ---- decrypt -------------------------------------------------------------
+
+func decryptCmd(args []string, stdout, stderr io.Writer) int {
+	fl := flag.NewFlagSet("decrypt", flag.ContinueOnError)
+	fl.SetOutput(stderr)
+
+	skipAppex := fl.Bool("skip-appex", false, "leave app extensions encrypted")
+	keepWatch := fl.Bool("keep-watch", false, "keep Watch app content")
+	allSlices := fl.Bool("all-slices", false, "decrypt every ARM slice and keep fat binaries")
+
+	if err := fl.Parse(args); err != nil {
+		return exitUsage
+	}
+
+	if fl.NArg() != 1 {
+		fmt.Fprintln(stderr, "ipa: decrypt needs exactly one IPA path")
+
+		return exitUsage
+	}
+
+	a, err := openApp(stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "ipa: %v\n", err)
+
+		return exitFail
+	}
+	defer a.close()
+
+	src, ok := a.layout.ResolveUserPath(fl.Arg(0))
+	if !ok {
+		fmt.Fprintf(stderr, "ipa: %s is outside the data directory %s\n", fl.Arg(0), a.layout.Root)
+
+		return exitFail
+	}
+
+	res, err := a.service.Decrypt(context.Background(), src, decrypt.DecryptOptions{
+		SkipAppex: *skipAppex,
+		KeepWatch: *keepWatch,
+		AllSlices: *allSlices,
+	}, decrypt.Progress{Stage: func(s string) { fmt.Fprintf(stdout, "  %s\n", s) }})
+	if err != nil {
+		fmt.Fprintf(stderr, "ipa: %v\n", err)
+
+		return exitFail
+	}
+
+	fmt.Fprintf(stdout, "decrypted %d binaries (%d pages): %s\nverified: %v\n", res.Binaries, res.Pages, res.OutputPath, res.Verify.OK)
+
+	return exitOK
+}
+
+// ---- credentials ---------------------------------------------------------
+
+func credentialCmd(args []string, stdout, stderr io.Writer) int {
+	sub := ""
+	if len(args) > 0 {
+		sub, args = args[0], args[1:]
+	}
+
+	a, err := openApp(stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "ipa: %v\n", err)
+
+		return exitFail
+	}
+	defer a.close()
+
+	switch sub {
+	case "", "status":
+		st := a.session.CredentialStatus()
+		fmt.Fprintf(stdout, "account: %s (DSID %s)\nstandard: %v\narcade: %v\n", st.Email, st.DSID, st.Standard, st.Arcade)
+
+		return exitOK
+	case "set":
+		if len(args) != 1 {
+			fmt.Fprintln(stderr, "ipa: credential set <32 hex characters | path to 16-byte file>")
+
+			return exitUsage
+		}
+
+		cred, err := readCredential(args[0])
+		if err != nil {
+			fmt.Fprintf(stderr, "ipa: %v\n", err)
+
+			return exitFail
+		}
+
+		kind := session.CredentialStandard
+		if err := a.session.SaveCredential(kind, cred); err != nil {
+			fmt.Fprintf(stderr, "ipa: %v\n", err)
+
+			return exitFail
+		}
+
+		fmt.Fprintln(stdout, "credential saved")
+
+		return exitOK
+	case "delete", "remove":
+		kind := session.CredentialStandard
+		if len(args) > 0 {
+			kind = session.CredentialKind(args[0])
+		}
+
+		if err := a.session.DeleteCredential(kind); err != nil {
+			fmt.Fprintf(stderr, "ipa: %v\n", err)
+
+			return exitFail
+		}
+
+		fmt.Fprintln(stdout, "credential deleted")
+
+		return exitOK
+	default:
+		fmt.Fprintln(stderr, "ipa: credential <status|set|delete>")
+
+		return exitUsage
+	}
+}
+
+// readCredential parses either 32 hex characters or a 16-byte binary file.
+func readCredential(arg string) ([]byte, error) {
+	raw := strings.TrimPrefix(strings.TrimPrefix(arg, "0x"), "0X")
+
+	if len(raw) == 32 && isHex(raw) {
+		return hex.DecodeString(raw)
+	}
+
+	data, err := os.ReadFile(arg)
+	if err != nil {
+		return nil, fmt.Errorf("not a hex credential and not a readable file: %w", err)
+	}
+
+	if len(data) != 16 {
+		return nil, errors.New("credential file must contain exactly 16 bytes")
+	}
+
+	return data, nil
+}
+
+func isHex(s string) bool {
+	for _, r := range s {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'f', r >= 'A' && r <= 'F':
+		default:
+			return false
+		}
+	}
+
+	return true
+}

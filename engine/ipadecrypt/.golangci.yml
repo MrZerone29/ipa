@@ -1,0 +1,15 @@
+version: "2"
+linters:
+  enable:
+    - wsl_v5
+  disable:
+    - errcheck
+  exclusions:
+    # internal/apphttp, internal/store, internal/sap and internal/storeauth are
+    # a vendored copy of ipatool's App Store engine (see README "Prior art");
+    # they are maintained upstream, not linted to this project's rules.
+    paths:
+      - internal/apphttp/
+      - internal/store/
+      - internal/sap/
+      - internal/storeauth/

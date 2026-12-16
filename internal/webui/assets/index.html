@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ipa &middot; App Store downloader &amp; decryptor</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%93%A6%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">ipa</span>
+    <span class="tagline">App Store downloader &amp; FairPlay decryptor</span>
+  </div>
+  <div class="account" id="account">
+    <button class="btn ghost" id="loginBtn">Sign in</button>
+  </div>
+</header>
+
+<nav class="tabs" id="tabs">
+  <button class="tab active" data-view="store">Store</button>
+  <button class="tab" data-view="library">Library</button>
+  <button class="tab" data-view="jobs">Jobs <span class="badge hidden" id="jobBadge">0</span></button>
+  <button class="tab" data-view="settings">Settings</button>
+</nav>
+
+<main>
+
+<!-- Store -->
+<section class="view active" id="view-store">
+  <form class="searchbar" id="searchForm">
+    <input type="search" id="searchInput" placeholder="Search the App Store (name, bundle id&hellip;)" autocomplete="off" required>
+    <button class="btn" type="submit">Search</button>
+  </form>
+
+  <div class="split">
+    <div class="panel">
+      <h2>Search results</h2>
+      <div id="searchResults" class="list empty">Sign in, then search for an app.</div>
+    </div>
+
+    <div class="panel" id="appPanel">
+      <h2>App</h2>
+      <div id="appDetail" class="list empty">Pick an app from the results.</div>
+    </div>
+  </div>
+</section>
+
+<!-- Library -->
+<section class="view" id="view-library">
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Your files</h2>
+      <div class="row">
+        <select id="fileRoot">
+          <option value="downloads">Downloads (encrypted IPA)</option>
+          <option value="decrypted">Decrypted IPA</option>
+          <option value="uploads">Uploads (from phone)</option>
+          <option value="exports">Exports</option>
+        </select>
+        <button class="btn ghost" id="refreshFiles">Refresh</button>
+        <label class="btn upload">
+          Upload IPA
+          <input type="file" id="uploadInput" accept=".ipa,application/octet-stream" hidden>
+        </label>
+      </div>
+    </div>
+    <div id="fileList" class="list empty">No files yet.</div>
+  </div>
+</section>
+
+<!-- Jobs -->
+<section class="view" id="view-jobs">
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Jobs</h2>
+      <button class="btn ghost" id="refreshJobs">Refresh</button>
+    </div>
+    <div id="jobList" class="list empty">No jobs yet.</div>
+  </div>
+</section>
+
+<!-- Settings -->
+<section class="view" id="view-settings">
+  <div class="split">
+    <div class="panel">
+      <h2>FairPlay credentials</h2>
+      <p class="muted">A 16-byte account credential is required to decrypt apps.
+      Paste it as 32 hex characters. Arcade is optional and only needed for Apple Arcade apps.</p>
+      <div id="credStatus" class="kv"></div>
+      <form id="credForm" class="stack">
+        <label>Credential (32 hex)
+          <input id="credHex" placeholder="00112233445566778899aabbccddeeff" minlength="32" maxlength="34" required>
+        </label>
+        <div class="row">
+          <select id="credKind">
+            <option value="standard">Standard</option>
+            <option value="arcade">Apple Arcade</option>
+          </select>
+          <button class="btn" type="submit">Save</button>
+          <button class="btn ghost" type="button" id="credDelete">Delete</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="panel">
+      <h2>About this install</h2>
+      <div id="aboutBox" class="kv"></div>
+      <p class="muted">Config, cookies, credentials and downloads all live in the
+      <code>data</code> directory next to the executable, so the whole tool travels as one folder.</p>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<!-- Login dialog -->
+<dialog id="loginDialog">
+  <form method="dialog" id="loginForm" class="stack">
+    <h2>Apple ID sign-in</h2>
+    <label>Apple ID
+      <input id="loginEmail" type="email" autocomplete="username" required>
+    </label>
+    <label>Password
+      <input id="loginPassword" type="password" autocomplete="current-password" required>
+    </label>
+    <label id="authCodeRow" class="hidden">Two-factor code
+      <input id="loginAuthCode" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">
+    </label>
+    <p class="muted" id="loginMsg"></p>
+    <div class="row end">
+      <button class="btn ghost" type="button" id="loginCancel">Cancel</button>
+      <button class="btn" type="submit" id="loginSubmit">Sign in</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Job detail dialog -->
+<dialog id="jobDialog">
+  <div class="stack">
+    <h2 id="jobTitle">Job</h2>
+    <div id="jobMeta" class="kv"></div>
+    <div class="progress"><div class="bar" id="jobBar"></div></div>
+    <pre id="jobLog" class="log"></pre>
+    <div class="row end">
+      <button class="btn ghost" id="jobCancel">Cancel job</button>
+      <button class="btn" id="jobClose">Close</button>
+    </div>
+  </div>
+</dialog>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>
