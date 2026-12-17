@@ -66,6 +66,9 @@ type Snapshot struct {
 	Progress   int64     `json:"progress"`
 	Total      int64     `json:"total"`
 	Output     string    `json:"output"`
+	// OutputFile is Output relative to the data root, filled in by the web
+	// server so the UI can link to /api/files/... for a remote download.
+	OutputFile string    `json:"outputFile,omitempty"`
 	Error      string    `json:"error,omitempty"`
 	CreatedAt  time.Time `json:"createdAt"`
 	StartedAt  time.Time `json:"startedAt,omitzero"`

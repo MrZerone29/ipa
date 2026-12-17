@@ -855,7 +855,24 @@ func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"jobs": s.opts.Jobs.List()})
+	list := s.opts.Jobs.List()
+	for i := range list {
+		s.attachOutputFile(&list[i])
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": list})
+}
+
+// attachOutputFile exposes a job's result path relative to the data root so
+// the UI can offer it for download through /api/files/.
+func (s *Server) attachOutputFile(snap *jobs.Snapshot) {
+	if snap.Output == "" {
+		return
+	}
+
+	if rel := s.opts.Layout.Relative(snap.Output); !filepath.IsAbs(rel) {
+		snap.OutputFile = rel
+	}
 }
 
 func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
@@ -874,6 +891,8 @@ func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", errors.New("unknown job"))
 		return
 	}
+
+	s.attachOutputFile(&snap)
 
 	writeJSON(w, http.StatusOK, snap)
 }

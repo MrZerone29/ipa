@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -358,6 +359,44 @@ func TestJobsListEmpty(t *testing.T) {
 
 	if rec := do(t, srv, "GET", "/api/jobs/nope", nil, nil); rec.Code != http.StatusNotFound {
 		t.Errorf("unknown job: status = %d, want 404", rec.Code)
+	}
+}
+
+func TestJobOutputFileDownloadable(t *testing.T) {
+	srv, layout := testServer(t, "")
+
+	outPath := filepath.Join(layout.Decrypted, "app.decrypted.ipa")
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(outPath, []byte("fake ipa"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	snap, err := srv.opts.Jobs.Start(jobs.KindDecrypt, "decrypt app", func(ctx context.Context, run *jobs.Run) (string, error) {
+		return outPath, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if _, err := srv.opts.Jobs.Wait(ctx, snap.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := do(t, srv, "GET", "/api/jobs/"+snap.ID, nil, nil)
+	job := decodeBody[jobs.Snapshot](t, rec)
+	if job.OutputFile != "decrypted/app.decrypted.ipa" {
+		t.Fatalf("outputFile = %q", job.OutputFile)
+	}
+
+	rec = do(t, srv, "GET", "/api/files/decrypted/app.decrypted.ipa", nil, nil)
+	if rec.Code != http.StatusOK || rec.Body.String() != "fake ipa" {
+		t.Fatalf("download: status %d body %q", rec.Code, rec.Body.String())
 	}
 }
 

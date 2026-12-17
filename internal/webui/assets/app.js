@@ -408,7 +408,7 @@ async function loadFiles() {
           el('div', { class: 'sub', text: `${fmtBytes(f.size)} · ${fmtDate(f.modTime)}` }),
         ),
         el('div', { class: 'right' },
-          el('a', { class: 'btn ghost', href: `/api/files/${encodeURIComponent(f.path).replace(/%2F/g, '/')}${apiToken ? '?token=' + encodeURIComponent(apiToken) : ''}`, target: '_blank' }, 'Download'),
+          el('a', { class: 'btn ghost', href: fileHref(f.path), target: '_blank' }, 'Download'),
           isIPA ? el('button', { class: 'btn ghost', onclick: () => decryptFile(f.path) }, 'Decrypt') : null,
           el('button', { class: 'btn danger', onclick: () => deleteFile(f.path) }, 'Delete'),
         ),
@@ -448,6 +448,13 @@ $('#refreshJobs').addEventListener('click', loadJobs);
 
 const jobBadgeText = { queued: 'queued', running: 'running', done: 'done', failed: 'failed', canceled: 'canceled' };
 
+// fileHref links a data-root relative path to the file download endpoint,
+// carrying the API token in the query so a plain anchor works.
+function fileHref(path) {
+  const encoded = String(path).split('/').map(encodeURIComponent).join('/');
+  return `/api/files/${encoded}${apiToken ? '?token=' + encodeURIComponent(apiToken) : ''}`;
+}
+
 async function loadJobs() {
   const list = $('#jobList');
   try {
@@ -474,6 +481,9 @@ async function loadJobs() {
           el('div', { class: 'sub', text: `${j.kind} · ${j.stage || j.state}${pct !== null ? ' · ' + pct + '%' : ''}${j.error ? ' · ' + j.error : ''}` }),
         ),
         el('div', { class: 'right' },
+          j.outputFile && j.state === 'done'
+            ? el('a', { class: 'btn ghost', href: fileHref(j.outputFile), target: '_blank', onclick: (e) => e.stopPropagation() }, 'Download')
+            : null,
           el('span', { class: `pill ${j.state === 'done' ? 'ok' : j.state === 'failed' ? 'err' : j.state === 'running' ? 'warn' : ''}`, text: jobBadgeText[j.state] || j.state }),
         ),
       ));
@@ -524,7 +534,14 @@ async function refreshJob() {
       el('div', { class: 'k', text: 'Stage' }), el('div', { class: 'v', text: job.stage || '–' }),
       el('div', { class: 'k', text: 'Progress' }), el('div', { class: 'v', text: job.total ? `${fmtBytes(job.progress)} / ${fmtBytes(job.total)}` : '–' }),
       job.output ? el('div', { class: 'k', text: 'Output' }) : null,
-      job.output ? el('div', { class: 'v', text: job.output }) : null,
+      job.output
+        ? el('div', { class: 'v' },
+          el('span', { text: job.output }),
+          job.outputFile && job.state === 'done'
+            ? el('a', { class: 'btn ghost', href: fileHref(job.outputFile), target: '_blank' }, 'Download')
+            : null,
+        )
+        : null,
       job.error ? el('div', { class: 'k', text: 'Error' }) : null,
       job.error ? el('div', { class: 'v', text: job.error }) : null,
     );
