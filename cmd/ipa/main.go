@@ -31,6 +31,7 @@ import (
 	"github.com/MrZerone29/ipa/internal/engine/session"
 	"github.com/MrZerone29/ipa/internal/portable"
 	"github.com/MrZerone29/ipa/internal/server"
+	"github.com/MrZerone29/ipa/internal/update"
 	"github.com/MrZerone29/ipa/internal/webui"
 )
 
@@ -72,6 +73,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return decryptCmd(args, stdout, stderr)
 	case "credential", "cred":
 		return credentialCmd(args, stdout, stderr)
+	case "update":
+		return updateCmd(args, stdout, stderr)
 	case "version", "--version", "-v":
 		fmt.Fprintf(stdout, "ipa %s (data dir %s)\n", server.Version, mustResolve())
 		return exitOK
@@ -99,6 +102,8 @@ usage:
   ipa decrypt <ipa>      decrypt a local IPA
   ipa credential set <32 hex | file>
   ipa credential status
+  ipa update             check GitHub for a newer release
+  ipa update -install    download it and replace this executable
   ipa version
 
 All state (config, cookies, credentials, downloads, decrypted IPAs) lives in
@@ -112,6 +117,7 @@ serve flags:
   -addr 127.0.0.1:8080   listen address (use 0.0.0.0:8080 for LAN / phone access)
   -token string         require this token for API calls (auto-generated for non-local bindings)
   -open                 open the UI in a browser (off by default)
+  -auto-update          check for a newer release on start and install it
 `)
 }
 
@@ -201,6 +207,7 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 	addr := fl.String("addr", "127.0.0.1:8080", "listen address")
 	token := fl.String("token", "", "API token (required for non-local bindings; generated if empty)")
 	openBrowser := fl.Bool("open", false, "open the UI in a browser")
+	autoUpdate := fl.Bool("auto-update", false, "check for a newer release on start and install it")
 
 	if err := fl.Parse(args); err != nil {
 		return exitUsage
@@ -227,6 +234,28 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "ipa: web UI: %v\n", err)
 
 		return exitFail
+	}
+
+	// A Windows update leaves "<exe>.old" behind while the old binary runs, so
+	// clear it on the next start.
+	if exe, err := os.Executable(); err == nil {
+		update.CleanupStale(exe)
+	}
+
+	if *autoUpdate {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+
+			res, err := updater().Apply(ctx, false)
+			if err != nil {
+				fmt.Fprintf(stderr, "auto-update: %v\n", err)
+
+				return
+			}
+
+			fmt.Fprintf(stderr, "auto-update: installed %s over %s at %s; restart to use it\n", res.To, res.From, res.Exe)
+		}()
 	}
 
 	t := *token

@@ -82,6 +82,12 @@ jobs:
           merge-multiple: true
       - name: List artifacts
         run: ls -l dist
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum ipa-* > checksums.txt
+          cat checksums.txt
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*

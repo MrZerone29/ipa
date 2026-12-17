@@ -23,6 +23,7 @@ import (
 	"github.com/MrZerone29/ipa/internal/engine/jobs"
 	"github.com/MrZerone29/ipa/internal/engine/session"
 	"github.com/MrZerone29/ipa/internal/portable"
+	"github.com/MrZerone29/ipa/internal/update"
 )
 
 // Options configures a server.
@@ -36,6 +37,9 @@ type Options struct {
 	// Token, when set, is required in the X-IPA-Token header or as ?token=
 	// for every API call. The CLI sets it when binding beyond localhost.
 	Token string
+	// Updater checks for and installs newer releases. Nil builds a default
+	// one for this version.
+	Updater *update.Updater
 	// Logger defaults to log.Default().
 	Logger *log.Logger
 }
@@ -51,6 +55,10 @@ type Server struct {
 func New(opts Options) *Server {
 	if opts.Logger == nil {
 		opts.Logger = log.Default()
+	}
+
+	if opts.Updater == nil {
+		opts.Updater = &update.Updater{Current: Version}
 	}
 
 	s := &Server{opts: opts, log: opts.Logger, mux: http.NewServeMux()}
@@ -73,6 +81,8 @@ func (s *Server) routes() {
 
 	// Auth and account.
 	m.HandleFunc("GET /api/status", s.handleStatus)
+	m.HandleFunc("GET /api/update", s.handleUpdateCheck)
+	m.HandleFunc("POST /api/update", s.handleUpdateApply)
 	m.HandleFunc("POST /api/login", s.handleLogin)
 	m.HandleFunc("POST /api/logout", s.handleLogout)
 
