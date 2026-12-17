@@ -17,6 +17,8 @@ import (
 
 	"github.com/MrZerone29/ipa/internal/engine/decrypt"
 	"github.com/MrZerone29/ipa/internal/engine/session"
+	"github.com/MrZerone29/ipa/internal/server"
+	"github.com/MrZerone29/ipa/internal/update"
 )
 
 // randomToken returns 128 bits of randomness as hex.
@@ -565,5 +567,65 @@ func isHex(s string) bool {
 		}
 	}
 
-	return true
+	return s != ""
+}
+
+// ---- update ---------------------------------------------------------------
+
+// updater returns the updater wired to the running build's version.
+func updater() *update.Updater {
+	return &update.Updater{Current: server.Version}
+}
+
+func updateCmd(args []string, stdout, stderr io.Writer) int {
+	fl := flag.NewFlagSet("update", flag.ContinueOnError)
+	fl.SetOutput(stderr)
+
+	checkOnly := fl.Bool("check", false, "only report whether a newer release exists")
+	install := fl.Bool("install", false, "download the newer release and replace this executable")
+	force := fl.Bool("force", false, "install even when this build is not older")
+
+	if err := fl.Parse(args); err != nil {
+		return exitUsage
+	}
+
+	u := updater()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	rel, available, err := u.Check(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "ipa: %v\n", err)
+
+		return exitFail
+	}
+
+	status := "up to date"
+	if available {
+		status = "update available"
+	}
+
+	fmt.Fprintf(stdout, "current: %s\nlatest:  %s (%s)\n%s\n", server.Version, rel.Tag, rel.HTMLURL, status)
+
+	if *checkOnly || !available && !*force {
+		return exitOK
+	}
+
+	if !*install {
+		fmt.Fprintf(stdout, "\nRun \"ipa update -install\" to replace this executable.\n")
+
+		return exitOK
+	}
+
+	res, err := u.Apply(ctx, *force)
+	if err != nil {
+		fmt.Fprintf(stderr, "ipa: %v\n", err)
+
+		return exitFail
+	}
+
+	fmt.Fprintf(stdout, "installed %s over %s: %s (%d bytes)\nRestart ipa to use it.\n",
+		res.To, res.From, res.Exe, res.Bytes)
+
+	return exitOK
 }

@@ -137,11 +137,45 @@ function renderAbout() {
     return;
   }
   box.append(
-    el('div', { class: 'k', text: 'Version' }), el('div', { class: 'v', text: app.status.version }),
+    el('div', { class: 'k', text: 'Version' }),
+    el('div', { class: 'v' }, app.status.version, ' ', updateBtn()),
     el('div', { class: 'k', text: 'Data dir' }), el('div', { class: 'v', text: app.status.dataDir }),
     el('div', { class: 'k', text: 'Account' }), el('div', { class: 'v', text: app.status.account ? app.status.account.email : 'signed out' }),
     el('div', { class: 'k', text: 'Jobs' }), el('div', { class: 'v', text: String(app.status.jobs) }),
   );
+}
+
+// ---- self update -----------------------------------------------------------
+
+function updateBtn(label = 'Check for updates') {
+  return el('button', {
+    class: 'btn ghost', id: 'updateBtn', type: 'button',
+    onclick: () => checkUpdate(),
+  }, label);
+}
+
+async function checkUpdate() {
+  const btn = $('#updateBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+
+  try {
+    const info = await api('/api/update');
+    if (!info.available) {
+      toast(`ipa ${info.current} is up to date`, 'ok');
+      return;
+    }
+    const ok = confirm(`Update ipa ${info.current} → ${info.latest}?\n\nThe new binary replaces this one; restart ipa afterwards.`);
+    if (!ok) return;
+
+    if (btn) btn.textContent = 'Updating…';
+    const res = await api('/api/update', { method: 'POST' });
+    toast(`Installed ${res.to} (${fmtBytes(res.bytes)}). Restart ipa to use it.`, 'ok');
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    const b = $('#updateBtn');
+    if (b) { b.disabled = false; b.textContent = 'Check for updates'; }
+  }
 }
 
 // ---- login -----------------------------------------------------------------
