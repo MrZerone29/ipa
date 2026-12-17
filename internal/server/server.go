@@ -328,7 +328,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 
 	limit, _ := strconv.ParseInt(r.URL.Query().Get("limit"), 10, 64)
 
-	apps, err := s.opts.Session.Search(term, limit)
+	apps, err := s.opts.Session.FindApps(term, limit)
 	if err != nil {
 		s.writeEngineError(w, err)
 		return

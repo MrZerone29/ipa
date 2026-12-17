@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -133,6 +134,70 @@ func (s *Session) Search(term string, limit int64) ([]AppInfo, error) {
 	}
 
 	return apps, nil
+}
+
+// FindApps resolves a search box entry that may be an App Store URL, an
+// "id123" or numeric ID, a bundle ID, or a plain search term. ID lookups hit
+// the catalog directly; everything else goes through Search, with exact
+// bundle ID matches moved to the front.
+func (s *Session) FindApps(input string, limit int64) ([]AppInfo, error) {
+	ref := ParseAppRef(input)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	acc, err := s.requireAccountLocked()
+	if err != nil {
+		return nil, err
+	}
+
+	if !ref.IsEmpty() {
+		app, err := s.lookupLocked(acc, ref.BundleID, ref.AppID)
+		if err == nil && (app.Name != "" || app.BundleID != "") {
+			return []AppInfo{{ID: app.ID, BundleID: app.BundleID, Name: app.Name, Version: app.Version, Price: app.Price}}, nil
+		}
+
+		// Only a hard miss falls through to a text search; auth or network
+		// errors are reported as they are.
+		if err != nil && !errors.Is(err, decstore.ErrAppNotFound) {
+			return nil, err
+		}
+	}
+
+	if limit <= 0 {
+		limit = 25
+	}
+
+	out, err := s.tool.Search(toolappstore.SearchInput{
+		Account:  toolAccount(acc),
+		Term:     input,
+		Limit:    limit,
+		Platform: toolappstore.PlatformIPhone,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	apps := make([]AppInfo, 0, len(out.Results))
+	for _, a := range out.Results {
+		apps = append(apps, toolAppInfo(a))
+	}
+
+	if ref.BundleID != "" {
+		slices.SortStableFunc(apps, func(a, b AppInfo) int {
+			return rank(b.BundleID == ref.BundleID) - rank(a.BundleID == ref.BundleID)
+		})
+	}
+
+	return apps, nil
+}
+
+func rank(v bool) int {
+	if v {
+		return 1
+	}
+
+	return 0
 }
 
 // Owned lists the first page of apps the account already owns.

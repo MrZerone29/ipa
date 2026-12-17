@@ -196,7 +196,7 @@ func searchCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	defer a.close()
 
-	apps, err := a.session.Search(term, *limit)
+	apps, err := a.session.FindApps(term, *limit)
 	if err != nil {
 		fmt.Fprintf(stderr, "ipa: %v\n", err)
 
@@ -237,9 +237,10 @@ func versionsCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	defer a.close()
 
-	bundleID, appID := ref, ""
-	if isNumeric(ref) {
-		bundleID, appID = "", ref
+	parsed := session.ParseAppRef(ref)
+	bundleID, appID := parsed.BundleID, parsed.AppID
+	if bundleID == "" && appID == "" {
+		bundleID = ref
 	}
 
 	res, err := a.session.ListVersions(bundleID, appID)
@@ -321,9 +322,11 @@ func downloadCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	defer a.close()
 
-	req := decrypt.DownloadRequest{BundleID: ref, VersionID: *version}
-	if isNumeric(ref) {
-		req = decrypt.DownloadRequest{AppID: ref, VersionID: *version}
+	parsed := session.ParseAppRef(ref)
+
+	req := decrypt.DownloadRequest{BundleID: parsed.BundleID, AppID: parsed.AppID, VersionID: *version}
+	if parsed.IsEmpty() {
+		req = decrypt.DownloadRequest{BundleID: ref, VersionID: *version}
 	}
 
 	progress := decrypt.Progress{
