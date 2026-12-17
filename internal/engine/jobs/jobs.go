@@ -58,14 +58,14 @@ type Job struct {
 
 // Snapshot is a copy of a job safe to hand to the UI.
 type Snapshot struct {
-	ID         string    `json:"id"`
-	Kind       Kind      `json:"kind"`
-	Title      string    `json:"title"`
-	State      State     `json:"state"`
-	Stage      string    `json:"stage"`
-	Progress   int64     `json:"progress"`
-	Total      int64     `json:"total"`
-	Output     string    `json:"output"`
+	ID       string `json:"id"`
+	Kind     Kind   `json:"kind"`
+	Title    string `json:"title"`
+	State    State  `json:"state"`
+	Stage    string `json:"stage"`
+	Progress int64  `json:"progress"`
+	Total    int64  `json:"total"`
+	Output   string `json:"output"`
 	// OutputFile is Output relative to the data root, filled in by the web
 	// server so the UI can link to /api/files/... for a remote download.
 	OutputFile string    `json:"outputFile,omitempty"`
@@ -171,12 +171,15 @@ func (m *Manager) execute(id string, fn Fn, run *Run, cancel context.CancelFunc)
 	case err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, ErrCanceled)):
 		job.State = StateCancel
 		job.Error = "canceled"
+		m.appendLog(job.LogPath, "canceled")
 	case err != nil:
 		job.State = StateFailed
 		job.Error = err.Error()
+		m.appendLog(job.LogPath, "failed: "+err.Error())
 	default:
 		job.State = StateDone
 		job.Output = output
+		m.appendLog(job.LogPath, "done: "+output)
 	}
 
 	job.cancel = nil
@@ -483,11 +486,25 @@ func (r *Run) Logf(format string, args ...any) {
 		r.log = f
 	}
 
-	fmt.Fprintf(r.log, format+"\n", args...)
+	stamp := time.Now().Format("15:04:05")
+	fmt.Fprintf(r.log, stamp+" "+format+"\n", args...)
 
 	if mirror := r.manager.mirrorWriter(); mirror != nil {
-		fmt.Fprintf(mirror, "[%s] "+format+"\n", append([]any{r.id}, args...)...)
+		fmt.Fprintf(mirror, "[%s] "+stamp+" "+format+"\n", append([]any{r.id}, args...)...)
 	}
+}
+
+// appendLog writes one timestamped line straight to a job log file, used for
+// the final outcome after the job's own writer is closed.
+func (m *Manager) appendLog(path, line string) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+
+	defer f.Close()
+
+	fmt.Fprintf(f, "%s %s\n", time.Now().Format("15:04:05"), line)
 }
 
 // Writer returns an io.Writer that appends to the job log.

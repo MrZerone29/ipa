@@ -39,6 +39,16 @@ type Summary struct {
 // keepWatch is set (see pipeline.Assemble); stripped Watch binaries are not
 // decrypted. With skipAppex, .appex binaries are left out of the decrypt plan.
 func Decrypt(srcIPA string, dst io.Writer, credentials Credentials, skipAppex, keepWatch, allSlices bool) (Summary, error) {
+	return DecryptWithDetail(srcIPA, dst, credentials, skipAppex, keepWatch, allSlices, nil)
+}
+
+// DecryptWithDetail is Decrypt, reporting each planned binary as it is
+// decrypted (or skipped) through detail.
+func DecryptWithDetail(srcIPA string, dst io.Writer, credentials Credentials, skipAppex, keepWatch, allSlices bool, detail func(format string, args ...any)) (Summary, error) {
+	if detail == nil {
+		detail = func(string, ...any) {}
+	}
+
 	if len(credentials.Standard) != CredentialSize || (credentials.Arcade != nil && len(credentials.Arcade) != CredentialSize) {
 		return Summary{}, errors.New("credential must contain exactly 16 bytes")
 	}
@@ -70,13 +80,19 @@ func Decrypt(srcIPA string, dst io.Writer, credentials Credentials, skipAppex, k
 	replacements := make(map[string][]byte)
 	totalPages := 0
 
-	for _, e := range entries {
+	detail("decrypt plan: %d binaries", len(entries))
+
+	for i, e := range entries {
 		if skipAppex && strings.Contains(e.binaryPath, ".appex/") {
+			detail("[%d/%d] skip %s (appex)", i+1, len(entries), e.binaryPath)
+
 			continue
 		}
 
 		// pipeline.Assemble drops Watch apps from the output unless keepWatch.
 		if !keepWatch && strings.Contains(e.binaryPath, "/Watch/") {
+			detail("[%d/%d] skip %s (watch app)", i+1, len(entries), e.binaryPath)
+
 			continue
 		}
 
@@ -87,6 +103,8 @@ func Decrypt(srcIPA string, dst io.Writer, credentials Credentials, skipAppex, k
 
 		if _, err := armEncryptionInfo(source, allSlices); err != nil {
 			if errors.Is(err, errNotEncrypted) {
+				detail("[%d/%d] skip %s (not encrypted)", i+1, len(entries), e.binaryPath)
+
 				continue
 			}
 
@@ -125,11 +143,15 @@ func Decrypt(srcIPA string, dst io.Writer, credentials Credentials, skipAppex, k
 		result, pages, err := decryptBinary(source, sinf, supf, credential, allSlices)
 		if err != nil {
 			if errors.Is(err, errNotEncrypted) {
+				detail("[%d/%d] skip %s (not encrypted)", i+1, len(entries), e.binaryPath)
+
 				continue
 			}
 
 			return Summary{}, fmt.Errorf("%s: %w", e.binaryPath, err)
 		}
+
+		detail("[%d/%d] decrypted %s (%d pages)", i+1, len(entries), e.binaryPath, pages)
 
 		replacements[e.binaryPath] = result
 		totalPages += pages
@@ -138,6 +160,8 @@ func Decrypt(srcIPA string, dst io.Writer, credentials Credentials, skipAppex, k
 	if len(replacements) == 0 {
 		return Summary{}, errors.New("no encrypted binaries with supported SINF/SUPF/SUPP")
 	}
+
+	detail("repacking IPA (%d decrypted binaries)", len(replacements))
 
 	err = pipeline.Assemble(srcIPA, dst, keepWatch, func(write pipeline.SubstituteWriter) error {
 		for name, data := range replacements {

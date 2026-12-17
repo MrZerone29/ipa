@@ -274,10 +274,11 @@ function renderAppDetail(r) {
       ),
     ),
     el('div', { class: 'actions' },
-      el('button', { class: 'btn', onclick: () => purchase(r) }, 'Get license'),
+      el('button', { class: 'btn', id: 'licenseBtn', onclick: (ev) => purchase(r, ev.currentTarget) }, 'Get license'),
       el('button', { class: 'btn ghost', onclick: () => download(r, false) }, 'Download IPA'),
       el('button', { class: 'btn ghost', onclick: () => download(r, true) }, 'Download + decrypt'),
     ),
+    el('div', { class: 'muted', id: 'licenseMsg' }),
     el('h2', { text: 'Versions' }),
     el('div', { class: 'versions', id: 'versionList' }, el('div', { class: 'muted', text: 'Loading…' })),
   );
@@ -336,12 +337,25 @@ async function loadVersions(r) {
   }
 }
 
-async function purchase(r) {
+async function purchase(r, btn) {
+  const msg = $('#licenseMsg');
+  const label = btn ? btn.textContent : '';
+
+  if (btn) { btn.disabled = true; btn.innerHTML = ''; btn.append(el('span', { class: 'spin' }), ' Getting license…'); }
+  if (msg) { msg.className = 'muted'; msg.textContent = 'Contacting the App Store…'; }
+
   try {
     await api('/api/purchase', { method: 'POST', json: { bundleId: r.bundleId, appId: r.id ? String(r.id) : '' } });
+    if (msg) { msg.className = 'muted ok-text'; msg.textContent = 'License acquired ✓ You can download it now.'; }
     toast('License acquired', 'ok');
   } catch (e) {
+    if (msg) { msg.className = 'muted err-text'; msg.textContent = 'Could not get license: ' + e.message; }
     toast(e.message, 'err');
+
+    // auth_code_required / token_expired already reopen the login dialog in api().
+    if (e.code === 'not_logged_in') openLogin();
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = label; }
   }
 }
 
@@ -529,7 +543,8 @@ async function refreshJob() {
 
     $('#jobBar').style.width = pct + '%';
     $('#jobMeta').innerHTML = '';
-    $('#jobMeta').append(
+    // append() would stringify nulls into the DOM ("nullnull"), so drop them.
+    $('#jobMeta').append(...[
       el('div', { class: 'k', text: 'State' }), el('div', { class: 'v', text: job.state }),
       el('div', { class: 'k', text: 'Stage' }), el('div', { class: 'v', text: job.stage || '–' }),
       el('div', { class: 'k', text: 'Progress' }), el('div', { class: 'v', text: job.total ? `${fmtBytes(job.progress)} / ${fmtBytes(job.total)}` : '–' }),
@@ -544,7 +559,7 @@ async function refreshJob() {
         : null,
       job.error ? el('div', { class: 'k', text: 'Error' }) : null,
       job.error ? el('div', { class: 'v', text: job.error }) : null,
-    );
+    ].filter(Boolean));
 
     try {
       const log = await api(`/api/jobs/${encodeURIComponent(app.openJob)}/log`);

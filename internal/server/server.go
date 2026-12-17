@@ -908,7 +908,15 @@ func (s *Server) handleJobLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	text, err := s.opts.Jobs.Log(r.PathValue("id"), 256<<10)
+	// The whole log by default; ?max= caps it (in bytes) for very long jobs.
+	maxBytes := int64(0)
+	if v := r.URL.Query().Get("max"); v != "" {
+		if n, perr := strconv.ParseInt(v, 10, 64); perr == nil && n > 0 {
+			maxBytes = n
+		}
+	}
+
+	text, err := s.opts.Jobs.Log(r.PathValue("id"), maxBytes)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not_found", err)
 		return
@@ -931,12 +939,57 @@ func (s *Server) handleJobCancel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// progressFor adapts a job run to the decrypt service's progress callbacks.
+// progressFor feeds a job both the live progress fields and its log: every
+// stage is written down, and byte progress is logged at most once a second.
 func progressFor(run *jobs.Run) decrypt.Progress {
+	var (
+		lastLog     time.Time
+		lastPercent int64 = -1
+	)
+
 	return decrypt.Progress{
-		Stage: run.Stage,
-		Bytes: run.Progress,
+		Stage: func(stage string) {
+			run.Stage(stage)
+			run.Logf("%s", stage)
+		},
+		Detail: run.Logf,
+		Bytes: func(cur, total int64) {
+			run.Progress(cur, total)
+
+			pct := int64(-1)
+			if total > 0 {
+				pct = cur * 100 / total
+			}
+
+			if time.Since(lastLog) < time.Second && cur != total && pct == lastPercent {
+				return
+			}
+
+			lastLog, lastPercent = time.Now(), pct
+
+			if total > 0 {
+				run.Logf("progress: %s / %s (%d%%)", humanBytes(cur), humanBytes(total), pct)
+			} else {
+				run.Logf("progress: %s", humanBytes(cur))
+			}
+		},
 	}
+}
+
+func humanBytes(n int64) string {
+	const unit = 1024
+
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
 // ---- files ----------------------------------------------------------------

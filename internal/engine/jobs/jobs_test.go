@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -124,17 +125,28 @@ func TestJobSuccessAndLog(t *testing.T) {
 		t.Fatalf("log = %q", log)
 	}
 
+	// The outcome is written to the log too, after the job's own lines.
+	if !strings.Contains(log, "done: downloads/app.ipa") {
+		t.Fatalf("outcome missing from log: %q", log)
+	}
+
 	if !strings.HasSuffix(log, "\n") {
 		t.Fatalf("log not newline terminated: %q", log)
 	}
 
-	// Tail limit keeps the last line whole.
-	tail, err := m.Log(snap.ID, int64(len("line two\n")))
+	// Lines are timestamped.
+	if !regexp.MustCompile(`(?m)^\d\d:\d\d:\d\d line one$`).MatchString(log) {
+		t.Fatalf("log line not timestamped: %q", log)
+	}
+
+	// Tail limit keeps the last line whole (window starts on its boundary:
+	// timestamp + space + message + newline).
+	tail, err := m.Log(snap.ID, int64(len("00:00:00 done: downloads/app.ipa\n")))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if !strings.Contains(tail, "line two") {
+	if !strings.Contains(tail, "done: downloads/app.ipa") {
 		t.Fatalf("tail = %q", tail)
 	}
 }

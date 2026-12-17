@@ -214,6 +214,14 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	defer a.close()
 
+	// Everything the server prints also goes to logs/server.log, so a run can
+	// be inspected after the fact.
+	if f, ferr := os.OpenFile(filepath.Join(a.layout.Logs, "server.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); ferr == nil {
+		defer f.Close()
+
+		stderr = io.MultiWriter(stderr, f)
+	}
+
 	webFS, err := webui.FS()
 	if err != nil {
 		fmt.Fprintf(stderr, "ipa: web UI: %v\n", err)

@@ -249,6 +249,8 @@ dialog h2 { margin: 0 0 4px; font-size: 18px; }
 .hidden { display: none !important; }
 
 .muted { color: var(--muted); font-size: 13px; }
+.ok-text { color: var(--ok); }
+.err-text { color: var(--err); }
 
 code { font-family: var(--mono); background: #0d131c; padding: 1px 6px; border-radius: 6px; border: 1px solid var(--line); }
 
