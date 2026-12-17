@@ -154,8 +154,6 @@ type Updater struct {
 	HTTP *http.Client
 	// Executable defaults to os.Executable(). Tests point it at a copy.
 	Executable func() (string, error)
-	// TempDir overrides where the download is staged (default os.TempDir()).
-	TempDir string
 	// APIBase and DownloadBase override the GitHub endpoints in tests.
 	APIBase      string
 	DownloadBase string
@@ -244,12 +242,11 @@ func (u *Updater) Check(ctx context.Context) (Release, bool, error) {
 
 // Result describes an applied update.
 type Result struct {
-	From    string // replaced version
-	To      string // installed release tag
-	Exe     string // path of the replaced executable
-	Asset   string // downloaded asset name
-	Bytes   int64  // size of the downloaded binary
-	TempDir string // staging directory (removed afterwards)
+	From  string // replaced version
+	To    string // installed release tag
+	Exe   string // path of the replaced executable
+	Asset string // downloaded asset name
+	Bytes int64  // size of the downloaded binary
 }
 
 // Apply downloads the latest release's binary for this platform, verifies it
@@ -275,28 +272,17 @@ func (u *Updater) Apply(ctx context.Context, force bool) (Result, error) {
 		return Result{}, err
 	}
 
-	tempDir := u.TempDir
-	if tempDir == "" {
-		tempDir = os.TempDir()
-	}
+	// The download is staged next to the executable, not in the temp dir, so
+	// the final rename stays on one filesystem and replaces the binary in a
+	// single step. "<exe>.new" is also the only name the user ever sees.
+	staged := exe + ".new"
 
-	stageDir, err := os.MkdirTemp(tempDir, "ipa-update-")
-	if err != nil {
-		return Result{}, fmt.Errorf("create temp dir: %w", err)
-	}
-
-	res := Result{From: u.Current, To: rel.Tag, Exe: exe, Asset: asset.Name, TempDir: stageDir}
-
-	defer func() { _ = os.RemoveAll(stageDir) }()
-
-	staged := filepath.Join(stageDir, asset.Name)
+	defer func() { _ = os.Remove(staged) }()
 
 	n, err := u.download(ctx, asset.DownloadURL, staged)
 	if err != nil {
 		return Result{}, err
 	}
-
-	res.Bytes = n
 
 	sum, err := u.expectedSum(ctx, rel, asset.Name)
 	if err != nil {
@@ -322,7 +308,7 @@ func (u *Updater) Apply(ctx context.Context, force bool) (Result, error) {
 		return Result{}, err
 	}
 
-	return res, nil
+	return Result{From: u.Current, To: rel.Tag, Exe: exe, Asset: asset.Name, Bytes: n}, nil
 }
 
 // expectedSum fetches checksums.txt for the release, when present, and returns
@@ -413,33 +399,30 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// swap replaces exe with staged. A rename over the running binary works on
-// Unix; Windows locks the running .exe, so there the old file is renamed aside
-// (deletion happens on the next start), then the new binary is moved in.
+// swap replaces exe with staged. On Unix a rename over the running binary is
+// atomic. Windows locks the running .exe, so the old file is renamed aside
+// first (and removed on the next start), then the new binary is moved in.
 func swap(staged, exe string) error {
-	if runtime.GOOS == "windows" {
-		old := exe + ".old"
-
-		_ = os.Remove(old)
-
-		if err := os.Rename(exe, old); err != nil {
-			return fmt.Errorf("replace %s: close the running program and retry: %w", filepath.Base(exe), err)
-		}
-
+	if runtime.GOOS != "windows" {
 		if err := os.Rename(staged, exe); err != nil {
-			_ = os.Rename(old, exe) // put the original back
-
-			return fmt.Errorf("install %s: %w", filepath.Base(exe), err)
+			return fmt.Errorf("replace %s: %w", filepath.Base(exe), err)
 		}
-
-		// The old binary is still mapped by this process; delete it next run.
-		_ = os.Remove(old)
 
 		return nil
 	}
 
+	old := exe + ".old"
+
+	_ = os.Remove(old)
+
+	if err := os.Rename(exe, old); err != nil {
+		return fmt.Errorf("replace %s: close the running program and retry: %w", filepath.Base(exe), err)
+	}
+
 	if err := os.Rename(staged, exe); err != nil {
-		return fmt.Errorf("replace %s: %w", filepath.Base(exe), err)
+		_ = os.Rename(old, exe) // put the original back
+
+		return fmt.Errorf("install %s: %w", filepath.Base(exe), err)
 	}
 
 	return nil

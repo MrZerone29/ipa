@@ -147,17 +147,15 @@ func TestCheckTreatsDevAsOutdatedAndSameAsCurrent(t *testing.T) {
 	}
 }
 
-func TestApplyReplacesExecutableAndCleansTemp(t *testing.T) {
+func TestApplyReplacesExecutableAndCleansStaged(t *testing.T) {
 	payload := []byte("brand new binary")
 	srv := fakeGitHub(t, "v5.2", AssetName(), payload, true)
 
 	exe := copyExe(t)
-	tempRoot := t.TempDir()
 
 	u := &Updater{
 		Current:      "v5.1",
 		APIBase:      srv.URL,
-		TempDir:      tempRoot,
 		Executable:   func() (string, error) { return exe, nil },
 		DownloadBase: srv.URL,
 	}
@@ -180,13 +178,8 @@ func TestApplyReplacesExecutableAndCleansTemp(t *testing.T) {
 		t.Fatalf("executable content = %q", got)
 	}
 
-	entries, err := os.ReadDir(tempRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(entries) != 0 {
-		t.Fatalf("temp dir not cleaned: %v", entries)
+	if _, err := os.Stat(exe + ".new"); !os.IsNotExist(err) {
+		t.Fatalf("staged download not cleaned: %v", err)
 	}
 }
 
@@ -210,7 +203,7 @@ func TestApplyRejectsChecksumMismatch(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	exe := copyExe(t)
-	u := &Updater{Current: "v5.1", APIBase: srv.URL, TempDir: t.TempDir(), Executable: func() (string, error) { return exe, nil }}
+	u := &Updater{Current: "v5.1", APIBase: srv.URL, Executable: func() (string, error) { return exe, nil }}
 
 	if _, err := u.Apply(context.Background(), false); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatalf("err = %v, want checksum mismatch", err)
@@ -226,7 +219,7 @@ func TestApplyRefusesWhenCurrentAndWithoutAsset(t *testing.T) {
 	srv := fakeGitHub(t, "v5.1", AssetName(), []byte("x"), false)
 	exe := copyExe(t)
 
-	u := &Updater{Current: "v5.1", APIBase: srv.URL, TempDir: t.TempDir(), Executable: func() (string, error) { return exe, nil }}
+	u := &Updater{Current: "v5.1", APIBase: srv.URL, Executable: func() (string, error) { return exe, nil }}
 
 	if _, err := u.Apply(context.Background(), false); err == nil || !strings.Contains(err.Error(), "already up to date") {
 		t.Fatalf("err = %v", err)

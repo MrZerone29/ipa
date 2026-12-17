@@ -64,7 +64,6 @@ func updateServer(t *testing.T, gh *httptest.Server, current string) (*Server, s
 	srv.opts.Updater = &update.Updater{
 		Current:    current,
 		APIBase:    gh.URL,
-		TempDir:    t.TempDir(),
 		Executable: func() (string, error) { return exe, nil },
 	}
 
