@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -397,6 +398,57 @@ func TestJobOutputFileDownloadable(t *testing.T) {
 	rec = do(t, srv, "GET", "/api/files/decrypted/app.decrypted.ipa", nil, nil)
 	if rec.Code != http.StatusOK || rec.Body.String() != "fake ipa" {
 		t.Fatalf("download: status %d body %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestJobLogEndpointReturnsFullLog(t *testing.T) {
+	srv, _ := testServer(t, "")
+
+	snap, err := srv.opts.Jobs.Start(jobs.KindDownload, "download app", func(ctx context.Context, run *jobs.Run) (string, error) {
+		defer run.Close()
+
+		p := progressFor(run)
+		p.Stage("downloading")
+		run.Logf("ticket: Example 1.0, 10 bytes")
+		p.Bytes(10, 10)
+
+		return "downloads/app.ipa", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if _, err := srv.opts.Jobs.Wait(ctx, snap.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := do(t, srv, "GET", "/api/jobs/"+snap.ID+"/log", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{"downloading", "ticket: Example 1.0, 10 bytes", "done: downloads/app.ipa"} {
+		if !strings.Contains(body["log"], want) {
+			t.Fatalf("log missing %q: %q", want, body["log"])
+		}
+	}
+
+	// ?max= caps the returned tail.
+	rec = do(t, srv, "GET", "/api/jobs/"+snap.ID+"/log?max=30", nil, nil)
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(body["log"]) > 30 {
+		t.Fatalf("max not applied: %d bytes", len(body["log"]))
 	}
 }
 

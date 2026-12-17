@@ -26,6 +26,15 @@ var ErrRetryExhausted = errors.New("giving up after repeated retries")
 type Progress struct {
 	Stage func(string)
 	Bytes func(cur, total int64)
+	// Detail records a verbose, per-step message (one per extracted entry or
+	// decrypted binary). May be nil.
+	Detail func(format string, args ...any)
+}
+
+func (p Progress) detail(format string, args ...any) {
+	if p.Detail != nil {
+		p.Detail(format, args...)
+	}
 }
 
 func (p Progress) stage(msg string) {
@@ -123,6 +132,9 @@ func (s *Service) Download(ctx context.Context, req DownloadRequest, p Progress)
 	name := SafeFileName(ticket.BundleID + "_" + ticket.Version + ".ipa")
 	path := filepath.Join(s.layout.Downloads, name)
 
+	p.detail("ticket: %s %s (%s), %d bytes", ticket.Name, ticket.Version, ticket.BundleID, ticket.Size)
+	p.detail("saving to %s", path)
+
 	p.stage("downloading " + ticket.Name + " " + ticket.Version)
 	p.bytes(0, ticket.Size)
 
@@ -136,6 +148,8 @@ func (s *Service) Download(ctx context.Context, req DownloadRequest, p Progress)
 	if err != nil {
 		return DownloadResult{}, fmt.Errorf("downloaded IPA: %w", err)
 	}
+
+	p.detail("downloaded %d bytes", info.Size())
 
 	return DownloadResult{
 		Path:     path,
@@ -158,10 +172,13 @@ func (s *Service) prepareTicket(req DownloadRequest, p Progress) (session.Downlo
 			return ticket, nil
 		case errors.Is(err, session.ErrLicenseRequired):
 			p.stage("acquiring license")
+			p.detail("license required for %s; acquiring it now", appLabel(req.BundleID, req.AppID))
 
 			if perr := s.sess.Purchase(req.BundleID, req.AppID); perr != nil {
 				return session.DownloadTicket{}, perr
 			}
+
+			p.detail("license acquired")
 
 			lastErr = err
 		case errors.Is(err, session.ErrPasswordTokenExpired):
@@ -213,6 +230,12 @@ func (s *Service) Decrypt(ctx context.Context, src string, opts DecryptOptions, 
 
 	outPath := filepath.Join(s.layout.Decrypted, base+".decrypted.ipa")
 
+	p.detail("source: %s", src)
+	p.detail("target: %s", outPath)
+	if bundleID != "" {
+		p.detail("app: %s %s", bundleID, version)
+	}
+
 	p.stage("decrypting")
 
 	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
@@ -220,7 +243,7 @@ func (s *Service) Decrypt(ctx context.Context, src string, opts DecryptOptions, 
 		return DecryptResult{}, fmt.Errorf("create output: %w", err)
 	}
 
-	summary, decryptErr := decfairplay.Decrypt(src, f, creds, opts.SkipAppex, opts.KeepWatch, opts.AllSlices)
+	summary, decryptErr := decfairplay.DecryptWithDetail(src, f, creds, opts.SkipAppex, opts.KeepWatch, opts.AllSlices, p.detail)
 
 	closeErr := f.Close()
 
@@ -324,4 +347,17 @@ func SafeFileName(name string) string {
 	}
 
 	return out
+}
+
+// appLabel names an app for log lines, preferring the bundle ID.
+func appLabel(bundleID, appID string) string {
+	if bundleID != "" {
+		return bundleID
+	}
+
+	if appID != "" {
+		return "app " + appID
+	}
+
+	return "app"
 }
